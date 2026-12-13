@@ -45,10 +45,21 @@
     selected: null, quantity: 1, orderPreview: null, lastOrder: null
   };
   function validOrder(value) {
-    if (!value || typeof value !== 'object' || !/^RL-\d{8}-[A-Z0-9]{4}$/.test(value.number) || !Number.isFinite(Date.parse(value.createdAt)) || !Array.isArray(value.items)) return null;
+    if (!value || typeof value !== 'object' || typeof value.number !== 'string' ||
+        !/^RL-\d{8}-[A-Z0-9]{4}$/.test(value.number) || typeof value.createdAt !== 'string' ||
+        !Array.isArray(value.items)) return null;
+    const created = new Date(value.createdAt);
+    if (!Number.isFinite(created.getTime()) || created.toISOString() !== value.createdAt ||
+        value.number.slice(3, 11) !== orderDay(created)) return null;
     const items = value.items.filter(item => item && catalog.has(item.id) && Number.isInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 10);
     if (!items.length || items.length !== value.items.length || items.length > products.length || new Set(items.map(item => item.id)).size !== items.length) return null;
     return { number: value.number, createdAt: value.createdAt, items: items.map(({ id, quantity }) => ({ id, quantity })) };
+  }
+  function orderDay(date) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(date);
+    return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type).value).join('');
   }
   state.lastOrder = validOrder(readStorage(storageKeys.order, null));
 
@@ -196,9 +207,10 @@
   }
   function generateOrder() {
     if (!state.orderPreview?.length) return;
-    const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).replace(/-/g, '');
+    const created = new Date();
+    const date = orderDay(created);
     const random = [...crypto.getRandomValues(new Uint8Array(4))].map(value => '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'[value % 36]).join('');
-    const order = { number: `RL-${date}-${random}`, createdAt: new Date().toISOString(), items: state.orderPreview.map(item => ({ ...item })) };
+    const order = { number: `RL-${date}-${random}`, createdAt: created.toISOString(), items: state.orderPreview.map(item => ({ ...item })) };
     state.lastOrder = order; state.orderPreview = null;
     const saved = saveStorage(storageKeys.order, order);
     state.cart = {}; saveStorage(storageKeys.cart, state.cart); updateCounts(); renderCart(); showOrder(order, saved);

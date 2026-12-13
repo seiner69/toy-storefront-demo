@@ -39,6 +39,17 @@ test('orders require a valid id, timestamp, unique known items and bounded count
  {...order,items:[{id:'other',quantity:1}]},{...order,items:[{id:'atlas',quantity:11}]},
  {...order,items:[{id:'atlas',quantity:1},{id:'atlas',quantity:2}]}]) assert.equal(api.validOrder(bad),null);
 });
+test('saved orders require real ISO timestamps and a matching Shanghai calendar date',()=>{
+ const rollover={...order,number:'RL-20240301-A12Z',createdAt:'2024-02-29T16:00:00.000Z'};
+ assert.deepEqual(plain(api.validOrder(rollover)),rollover);
+ for(const bad of [
+  {...order,number:[order.number]}, {...order,createdAt:[order.createdAt]},
+  {...order,createdAt:0}, {...order,createdAt:'2000-01-01'},
+  {...rollover,createdAt:'2024-02-30T00:00:00.000Z'},
+  {...rollover,createdAt:'2024-02-29T15:59:59.999Z'},
+  {...order,number:'RL-20001340-ABCD'}
+ ]) assert.equal(api.validOrder(bad),null);
+});
 test('demo payload calculates 1398 plus 299 without trusting stored prices',()=>{
  const result=api.orderPayload({...order,total:1});
  assert.equal(result.type,'local-demo-order');assert.equal(result.currency,'CNY');
