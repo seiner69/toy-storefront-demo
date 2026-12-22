@@ -55,6 +55,89 @@ test('demo payload calculates 1398 plus 299 without trusting stored prices',()=>
  assert.equal(result.type,'local-demo-order');assert.equal(result.currency,'CNY');
  assert.equal(result.total,1697);assert.equal(result.items[0].unitPrice,699);
 });
+
+// Exercise the actual checkout and reopen handlers without a browser profile.
+function shop(localStorage) {
+  const elements = new Map();
+  function get(id) {
+    if (!elements.has(id)) elements.set(id, {
+      id, addEventListener() {}, setAttribute() {},
+      showModal() { this.open = true; }, close() { this.open = false; }
+    });
+    return elements.get(id);
+  }
+  const listeners = {};
+  const document = {
+    body: { classList: { add() {} } },
+    getElementById: get, querySelectorAll: () => [],
+    addEventListener(type, handler) { listeners[type] = handler; }
+  };
+  vm.runInNewContext(source, {
+    localStorage, document, window: { addEventListener() {} }, location: { hash: '' },
+    matchMedia: () => ({ matches: false }), crypto: { getRandomValues: bytes => bytes },
+    setTimeout() {}, clearTimeout() {}
+  });
+  function click(id, dataset = {}) {
+    listeners.click({ target: { closest: () => ({ id, dataset }) } });
+  }
+  return {
+    checkout() {
+      click('', { add: 'atlas' });
+      click('checkout-button');
+      click('generate-order');
+      return get('order-content').innerHTML;
+    },
+    reopen() {
+      click('last-order-button');
+      return get('order-content').innerHTML;
+    }
+  };
+}
+const orderKey = 'replica-lab-order-v1';
+const savedMessage = /记录已保存在当前浏览器/;
+const unsavedMessage = /请在刷新前下载或复制/;
+test('failed order writes keep the new order available without claiming it was saved', () => {
+  const previous = JSON.stringify(order);
+  const page = shop({
+    getItem: key => key === orderKey ? previous : null,
+    setItem(key) { if (key === orderKey) throw new Error('quota'); }
+  });
+  const created = page.checkout();
+  assert.doesNotMatch(created, savedMessage);
+  assert.match(created, unsavedMessage);
+  assert.match(created, /下载订单记录/);
+  assert.ok(!created.includes(order.number));
+  assert.equal(page.reopen(), created);
+});
+test('a saved order survives reload and is checked again when reopened', () => {
+  const data = new Map();
+  const storage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) };
+  const created = shop(storage).checkout();
+  assert.match(created, savedMessage);
+  const page = shop(storage);
+  assert.equal(page.reopen(), created);
+  const get = storage.getItem;
+  storage.getItem = () => { throw new Error('read failed'); };
+  assert.match(page.reopen(), unsavedMessage);
+  storage.getItem = get;
+  assert.equal(page.reopen(), created);
+  const copy = JSON.parse(data.get(orderKey));
+  copy.items[0].quantity++;
+  data.set(orderKey, JSON.stringify(copy));
+  assert.doesNotMatch(page.reopen(), savedMessage);
+  data.delete(orderKey);
+  assert.match(page.reopen(), unsavedMessage);
+});
+test('disabled storage still allows checkout and review of the same order', () => {
+  function denied() { throw new Error('storage disabled'); }
+  const page = shop({ getItem: denied, setItem: denied });
+  const created = page.checkout();
+  assert.doesNotMatch(created, savedMessage);
+  assert.match(created, unsavedMessage);
+  assert.match(created, /查看订单数据/);
+  assert.equal(page.reopen(), created);
+});
+
 test('display escaping covers HTML-sensitive characters',()=>{
  assert.equal(api.escape('<>&"\''),'&lt;&gt;&amp;&quot;&#39;');
 });

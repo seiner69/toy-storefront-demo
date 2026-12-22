@@ -200,9 +200,18 @@
     $('order-content').innerHTML = `<p class="overline">下一件收藏，已经选好了</p><h2 id="order-title">确认你的选择。</h2><p class="order-note">这是一份本地演示订单，不收款、不发货。无需填写个人信息。</p>${orderLines(items)}<button class="button button-dark order-action" id="generate-order">生成演示订单 ${icon('arrow')}</button><button class="text-button" id="back-to-cart">返回购物车</button>`;
     openDialog('order-dialog');
   }
-  function showOrder(order, saved = true) {
+  function isOrderSaved(order) {
+    const stored = validOrder(readStorage(storageKeys.order, null));
+    return stored !== null && stored.number === order.number && stored.createdAt === order.createdAt &&
+      stored.items.length === order.items.length && stored.items.every((item, i) =>
+        item.id === order.items[i].id && item.quantity === order.items[i].quantity);
+  }
+  function showOrder(order) {
+    const notice = isOrderSaved(order)
+      ? '记录已保存在当前浏览器。'
+      : '无法确认这份订单已保存。请在刷新前下载或复制下方记录。';
     const createdAt = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' }).format(new Date(order.createdAt));
-    $('order-content').innerHTML = `<div class="order-success-icon">${icon('check')}</div><p class="overline">一次完整的独立站购物练习</p><h2 id="order-title">演示订单已生成。</h2><p class="order-note">${saved ? '记录已保存在当前浏览器。' : '当前浏览器未允许保存，可展开并复制下方记录。'}没有支付、发货或真实交易。</p><p class="order-number">${escape(order.number)}<br><small>${escape(createdAt)} · 北京时间</small></p>${orderLines(order.items)}<div class="order-actions"><button class="button button-dark" id="download-order">下载订单记录 ${icon('arrow-up')}</button><button class="text-button" id="finish-order">继续探索模型 ${icon('arrow')}</button></div><details class="order-json"><summary>查看订单数据（JSON）</summary><pre>${escape(JSON.stringify(orderPayload(order), null, 2))}</pre></details>`;
+    $('order-content').innerHTML = `<div class="order-success-icon">${icon('check')}</div><p class="overline">一次完整的独立站购物练习</p><h2 id="order-title">演示订单已生成。</h2><p class="order-note">${notice}没有支付、发货或真实交易。</p><p class="order-number">${escape(order.number)}<br><small>${escape(createdAt)} · 北京时间</small></p>${orderLines(order.items)}<div class="order-actions"><button class="button button-dark" id="download-order">下载订单记录 ${icon('arrow-up')}</button><button class="text-button" id="finish-order">继续探索模型 ${icon('arrow')}</button></div><details class="order-json"><summary>查看订单数据（JSON）</summary><pre>${escape(JSON.stringify(orderPayload(order), null, 2))}</pre></details>`;
     openDialog('order-dialog');
   }
   function generateOrder() {
@@ -212,8 +221,8 @@
     const random = [...crypto.getRandomValues(new Uint8Array(4))].map(value => '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'[value % 36]).join('');
     const order = { number: `RL-${date}-${random}`, createdAt: created.toISOString(), items: state.orderPreview.map(item => ({ ...item })) };
     state.lastOrder = order; state.orderPreview = null;
-    const saved = saveStorage(storageKeys.order, order);
-    state.cart = {}; saveStorage(storageKeys.cart, state.cart); updateCounts(); renderCart(); showOrder(order, saved);
+    saveStorage(storageKeys.order, order);
+    state.cart = {}; saveStorage(storageKeys.cart, state.cart); updateCounts(); renderCart(); showOrder(order);
   }
   function orderPayload(order) {
     return { type: 'local-demo-order', ...order, currency: 'CNY', items: order.items.map(item => ({ ...item, name: catalog.get(item.id).name, unitPrice: catalog.get(item.id).price })), total: order.items.reduce((sum, item) => sum + catalog.get(item.id).price * item.quantity, 0), notice: '独立站练习记录，无真实支付、发货或交易。' };
