@@ -38,8 +38,10 @@
     return Object.fromEntries(Object.entries(value).filter(([id, qty]) => catalog.has(id) && Number.isInteger(qty) && qty > 0).map(([id, qty]) => [id, clampQuantity(qty)]));
   }
   const savedFavorites = readStorage(storageKeys.favorites, []);
+  const initialCart = readCart();
+  let localCartOnly = initialCart === null;
   const state = {
-    cart: sanitizeCart(readStorage(storageKeys.cart, {})),
+    cart: initialCart ?? {},
     favorites: new Set(Array.isArray(savedFavorites) ? savedFavorites.filter(id => catalog.has(id)) : []),
     category: 'all', query: '', sort: 'featured', favoritesOnly: false,
     selected: null, quantity: 1, orderPreview: null, lastOrder: null
@@ -70,6 +72,42 @@
     $('toast').hidden = false;
     toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4800);
   }
+  // null means the storage API was unavailable. A missing key is an empty cart.
+  function readCart() {
+    let raw;
+    try { raw = localStorage.getItem(storageKeys.cart); }
+    catch { return null; }
+    try { return sanitizeCart(JSON.parse(raw ?? 'null')); }
+    catch { return {}; }
+  }
+  function matchesCart(stored) {
+    return stored !== null && products.every(({ id }) => stored[id] === state.cart[id]);
+  }
+  function saveCart() {
+    state.orderPreview = null;
+    if (!localCartOnly) {
+      localCartOnly = !saveStorage(storageKeys.cart, state.cart) || !matchesCart(readCart());
+    }
+    updateCounts();
+    renderCart();
+  }
+  function refreshCart() {
+    if (localCartOnly) return false;
+    const stored = readCart();
+    if (matchesCart(stored)) return false;
+    if (stored === null) localCartOnly = true;
+    else state.cart = stored;
+    state.orderPreview = null;
+    updateCounts();
+    return true;
+  }
+  // Repeat destructive actions only after the shopper has seen the updated cart.
+  function needsReview() {
+    if (!refreshCart()) return false;
+    showCart(true);
+    return true;
+  }
+
   function cartItems() {
     return products.filter(product => state.cart[product.id]).map(product => ({ ...product, quantity: state.cart[product.id] }));
   }
@@ -162,19 +200,33 @@
   }
   function addToCart(id, quantity = 1) {
     if (!catalog.has(id)) return;
+    refreshCart();
     const previous = state.cart[id] || 0;
     state.cart[id] = Math.min(10, previous + quantity);
-    saveStorage(storageKeys.cart, state.cart); updateCounts(); renderCart();
+    saveCart();
     showToast(previous === 10 ? '每种模型最多可添加 10 件' : `${catalog.get(id).name} 已加入购物车`, true);
   }
-  function renderCart() {
+  function renderCart(updated = false) {
     const items = cartItems();
     $('cart-bottom').hidden = items.length === 0;
     $('checkout-button').disabled = items.length === 0;
     $('cart-total').textContent = money(items.reduce((sum, item) => sum + item.price * item.quantity, 0));
     $('cart-content').innerHTML = items.length ? items.map(item => `<article class="cart-item"><button class="cart-item-image" data-open-product="${item.id}" aria-label="查看 ${item.name} 详情"><img src="assets/${item.id}.png" alt="${item.name} 玩具模型" width="1536" height="1024"></button><div class="cart-item-copy"><div class="cart-item-head"><h3>${item.name}</h3><strong>${money(item.price * item.quantity)}</strong></div><p>${item.finish} · 单价 ${money(item.price)}</p><div class="cart-item-bottom">${quantityControl(item.id, item.quantity, 'cart')}<button class="remove-item" data-remove="${item.id}" aria-label="移除 ${item.name}">移除</button></div></div></article>`).join('') : `<div class="cart-empty">${icon('bag')}<h3>收藏，从第一件开始。</h3><p>把喜欢的模型加入购物车，<br>在这里慢慢做选择。</p><button class="button button-dark" id="empty-cart-browse">去陈列室看看 ${icon('arrow')}</button></div>`;
+    const notice = localCartOnly
+      ? '无法同步购物车。后续改动和新订单仅保留在当前页面，刷新前请下载订单。'
+      : updated ? '购物车已更新，请核对商品和数量后再操作。' : '';
+    if (notice) {
+      const content = $('cart-content');
+      content.insertAdjacentHTML('afterbegin', `<p role="status" class="cart-notice">${notice}</p>`);
+      content.scrollTop = 0;
+    }
   }
-  function openCart() { renderCart(); openDialog('cart-dialog'); $('toast').hidden = true; }
+  function showCart(updated) {
+    renderCart(updated);
+    openDialog('cart-dialog');
+    $('toast').hidden = true;
+  }
+  function openCart() { showCart(refreshCart()); }
   function changeQuantity(id, context, step) {
     if (!catalog.has(id)) return;
     if (context === 'detail' && state.selected === id) {
@@ -182,8 +234,9 @@
       $('detail-quantity').innerHTML = quantityControl(id, state.quantity, 'detail');
       $('detail-quantity').querySelector(`[data-step="${step}"]`)?.focus({ preventScroll: true });
     } else if (context === 'cart' && state.cart[id]) {
+      if (needsReview()) return;
       state.cart[id] = clampQuantity(state.cart[id] + step);
-      saveStorage(storageKeys.cart, state.cart); updateCounts(); renderCart();
+      saveCart();
       $('cart-content').querySelector(`[data-quantity="${id}"][data-step="${step}"]`)?.focus({ preventScroll: true });
     }
   }
@@ -195,6 +248,7 @@
     }).join('')}</ul><div class="order-total"><span>演示合计</span><strong>${money(items.reduce((sum, item) => sum + catalog.get(item.id).price * item.quantity, 0))}</strong></div>`;
   }
   function previewOrder() {
+    if (needsReview()) return;
     const items = cartItems().map(({ id, quantity }) => ({ id, quantity })); if (!items.length) return;
     state.orderPreview = items;
     $('order-content').innerHTML = `<p class="overline">下一件收藏，已经选好了</p><h2 id="order-title">确认你的选择。</h2><p class="order-note">这是一份本地演示订单，不收款、不发货。无需填写个人信息。</p>${orderLines(items)}<button class="button button-dark order-action" id="generate-order">生成演示订单 ${icon('arrow')}</button><button class="text-button" id="back-to-cart">返回购物车</button>`;
@@ -215,14 +269,16 @@
     openDialog('order-dialog');
   }
   function generateOrder() {
-    if (!state.orderPreview?.length) return;
+    if (!state.orderPreview?.length || needsReview()) return;
     const created = new Date();
     const date = orderDay(created);
     const random = [...crypto.getRandomValues(new Uint8Array(4))].map(value => '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'[value % 36]).join('');
     const order = { number: `RL-${date}-${random}`, createdAt: created.toISOString(), items: state.orderPreview.map(item => ({ ...item })) };
     state.lastOrder = order; state.orderPreview = null;
-    saveStorage(storageKeys.order, order);
-    state.cart = {}; saveStorage(storageKeys.cart, state.cart); updateCounts(); renderCart(); showOrder(order);
+    if (!localCartOnly) saveStorage(storageKeys.order, order);
+    state.cart = {};
+    saveCart();
+    showOrder(order);
   }
   function orderPayload(order) {
     return { type: 'local-demo-order', ...order, currency: 'CNY', items: order.items.map(item => ({ ...item, name: catalog.get(item.id).name, unitPrice: catalog.get(item.id).price })), total: order.items.reduce((sum, item) => sum + catalog.get(item.id).price * item.quantity, 0), notice: '独立站练习记录，无真实支付、发货或交易。' };
@@ -264,7 +320,9 @@
     else if (button.dataset.close) $(button.dataset.close)?.close();
     else if (button.dataset.quantity) changeQuantity(button.dataset.quantity, button.dataset.context, Number(button.dataset.step));
     else if (button.dataset.remove) {
-      delete state.cart[button.dataset.remove]; saveStorage(storageKeys.cart, state.cart); updateCounts(); renderCart();
+      if (needsReview()) return;
+      delete state.cart[button.dataset.remove];
+      saveCart();
       $('cart-content').querySelector('button')?.focus({ preventScroll: true });
     } else if (button.dataset.category) { state.category = button.dataset.category; renderProducts(); }
     else if (button.dataset.openNote) openNote(button.dataset.openNote);

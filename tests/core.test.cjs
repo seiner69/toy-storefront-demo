@@ -61,7 +61,11 @@ function shop(localStorage) {
   const elements = new Map();
   function get(id) {
     if (!elements.has(id)) elements.set(id, {
-      id, addEventListener() {}, setAttribute() {},
+      id, addEventListener() {}, setAttribute() {}, querySelector() { return null; },
+      insertAdjacentHTML(position, value) {
+        assert.equal(position, 'afterbegin');
+        this.innerHTML = value + this.innerHTML;
+      },
       showModal() { this.open = true; }, close() { this.open = false; }
     });
     return elements.get(id);
@@ -81,6 +85,7 @@ function shop(localStorage) {
     listeners.click({ target: { closest: () => ({ id, dataset }) } });
   }
   return {
+    get, click,
     checkout() {
       click('', { add: 'atlas' });
       click('checkout-button');
@@ -98,11 +103,19 @@ const savedMessage = /记录已保存在当前浏览器/;
 const unsavedMessage = /请在刷新前下载或复制/;
 test('failed order writes keep the new order available without claiming it was saved', () => {
   const previous = JSON.stringify(order);
+  const { data, storage } = sharedCart();
+  data.set(orderKey, previous);
+  let writes = 0;
   const page = shop({
-    getItem: key => key === orderKey ? previous : null,
-    setItem(key) { if (key === orderKey) throw new Error('quota'); }
+    ...storage,
+    setItem(key, value) {
+      if (key === orderKey) { writes++; throw new Error('quota'); }
+      storage.setItem(key, value);
+    }
   });
   const created = page.checkout();
+  assert.equal(writes, 1);
+  assert.equal(data.get(orderKey), previous);
   assert.doesNotMatch(created, savedMessage);
   assert.match(created, unsavedMessage);
   assert.match(created, /下载订单记录/);
@@ -136,6 +149,143 @@ test('disabled storage still allows checkout and review of the same order', () =
   assert.match(created, unsavedMessage);
   assert.match(created, /查看订单数据/);
   assert.equal(page.reopen(), created);
+});
+
+const cartKey = 'replica-lab-cart-v1';
+function sharedCart() {
+  const data = new Map();
+  const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
+  return { data, storage, cart: () => JSON.parse(data.get(cartKey) || '{}') };
+}
+
+test('a stale preview cannot clear another tab’s additions or replace a previous order', () => {
+  const { data, storage, cart } = sharedCart();
+  data.set(orderKey, JSON.stringify(order));
+  const a = shop(storage), b = shop(storage);
+  a.click('', { add: 'atlas' });
+  a.click('checkout-button');
+  b.click('', { add: 'nova' });
+  assert.deepEqual(cart(), { atlas: 1, nova: 1 });
+  a.click('generate-order');
+  assert.equal(a.get('cart-dialog').open, true);
+  assert.match(a.get('cart-content').innerHTML, /购物车已更新/);
+  assert.equal(a.get('drawer-count').textContent, 2);
+  assert.deepEqual(cart(), { atlas: 1, nova: 1 });
+  assert.deepEqual(JSON.parse(data.get(orderKey)), order);
+  a.click('generate-order');
+  assert.deepEqual(JSON.parse(data.get(orderKey)), order);
+  a.click('checkout-button');
+  a.click('generate-order');
+  assert.deepEqual(JSON.parse(data.get(orderKey)).items.map(i => i.id).sort(), ['atlas', 'nova']);
+  assert.deepEqual(cart(), {});
+});
+
+test('quantity edits and removal from a stale drawer must be reviewed first', () => {
+  const { data, storage, cart } = sharedCart();
+  const a = shop(storage);
+  a.click('', { add: 'atlas' });
+  a.click('cart-button');
+  for (const [count, action] of [[3, { quantity: 'atlas', step: '1', context: 'cart' }],
+                                 [4, { remove: 'atlas' }]]) {
+    data.set(cartKey, JSON.stringify({ atlas: count }));
+    a.click('', action);
+    assert.deepEqual(cart(), { atlas: count });
+    assert.equal(a.get('drawer-count').textContent, count);
+    assert.match(a.get('cart-content').innerHTML, /购物车已更新/);
+  }
+});
+
+test('a quantity change before preview or confirmation never issues a stale order', () => {
+  const { data, storage, cart } = sharedCart();
+  const a = shop(storage);
+  a.click('', { add: 'atlas' });
+  data.set(cartKey, JSON.stringify({ atlas: 2 }));
+  a.click('checkout-button');
+  assert.equal(a.get('cart-dialog').open, true);
+  a.click('checkout-button');
+  data.set(cartKey, JSON.stringify({ atlas: 3 }));
+  a.click('generate-order');
+  assert.deepEqual(cart(), { atlas: 3 });
+  assert.equal(data.has(orderKey), false);
+  a.click('checkout-button');
+  a.click('generate-order');
+  assert.equal(JSON.parse(data.get(orderKey)).items[0].quantity, 3);
+});
+
+test('removing the storage key after preview leaves the cart empty and checkout disabled', () => {
+  const { data, storage } = sharedCart();
+  const page = shop(storage);
+  page.click('', { add: 'atlas' });
+  page.click('checkout-button');
+  data.delete(cartKey);
+  page.click('generate-order');
+  assert.equal(data.has(orderKey), false);
+  assert.equal(data.has(cartKey), false);
+  assert.equal(page.get('checkout-button').disabled, true);
+  assert.equal(page.get('drawer-count').textContent, 0);
+});
+
+test('a second checkout cannot repeat a cart already checked out in another tab', () => {
+  const { data, storage } = sharedCart();
+  const a = shop(storage);
+  a.click('', { add: 'atlas' });
+  a.click('checkout-button');
+  const b = shop(storage);
+  b.click('checkout-button');
+  b.click('generate-order');
+  const prior = data.get(orderKey);
+  assert.ok(prior);
+  a.click('generate-order');
+  assert.equal(a.get('checkout-button').disabled, true);
+  assert.equal(data.get(orderKey), prior);
+});
+
+test('product order and unrecognized keys do not invalidate an equivalent cart', () => {
+  const { data, storage } = sharedCart();
+  const page = shop(storage);
+  page.click('', { add: 'atlas' });
+  page.click('', { add: 'nova' });
+  page.click('checkout-button');
+  data.set(cartKey, JSON.stringify({ nova: 1, unknown: 4, atlas: 1 }));
+  page.click('generate-order');
+  assert.equal(JSON.parse(data.get(orderKey)).items.length, 2);
+  assert.match(page.get('order-content').innerHTML, savedMessage);
+});
+
+test('a failed cart write preserves local edits and leaves the persisted cart untouched', () => {
+  const { data, storage, cart } = sharedCart();
+  data.set(cartKey, JSON.stringify({ atlas: 1 }));
+  const page = shop(storage);
+  const write = storage.setItem;
+  storage.setItem = () => { throw Error('quota'); };
+  page.click('', { add: 'nova' });
+  storage.setItem = write;
+  page.click('checkout-button');
+  page.click('generate-order');
+  assert.match(page.get('order-content').innerHTML, unsavedMessage);
+  assert.match(page.get('order-content').innerHTML, /NOVA/i);
+  assert.deepEqual(cart(), { atlas: 1 });
+  assert.equal(data.has(orderKey), false);
+});
+
+test('losing read access at confirmation protects the shared cart and previous order', () => {
+  const { data, storage, cart } = sharedCart();
+  data.set(orderKey, JSON.stringify(order));
+  const page = shop(storage);
+  page.click('', { add: 'atlas' });
+  page.click('checkout-button');
+  const read = storage.getItem;
+  storage.getItem = () => { throw Error('blocked'); };
+  page.click('generate-order');
+  storage.getItem = read;
+  assert.deepEqual(cart(), { atlas: 1 });
+  assert.deepEqual(JSON.parse(data.get(orderKey)), order);
+  assert.match(page.get('cart-content').innerHTML, /当前页面/);
+  page.click('checkout-button');
+  page.click('generate-order');
+  assert.match(page.get('order-content').innerHTML, unsavedMessage);
+  assert.deepEqual(cart(), { atlas: 1 });
+  assert.deepEqual(JSON.parse(data.get(orderKey)), order);
 });
 
 test('display escaping covers HTML-sensitive characters',()=>{

@@ -1468,6 +1468,15 @@ dialog[open] {
   min-height:0
 }
 
+.cart-notice {
+  margin:12px 0 0;
+  padding:10px 12px;
+  border-left:3px solid #536347;
+  background:#e8ecdf;
+  color:var(--ink);
+  font-size:13px;
+  line-height:1.6
+}
 .cart-item {
   display:grid;
   grid-template-columns:93px 1fr;
